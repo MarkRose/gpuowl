@@ -59,6 +59,17 @@ bool fft32TableBpw(u32 size, float* bpw) {
   return true;
 }
 
+// The middles above 16 are offered (by allShapes(): -tune, a size range in -fft, the -h list) only in the shapes whose BPW has been
+// checked.  For the pure NTTs (FFT3161, FFT61) the interpolated BPW (see the FFTShape constructor) is within 0.05 of, or below, a
+// closed-form model of the CRT wrap at every width and height; they are offered up to 1K:M:1K, the sizes that have been run.
+// The other types have roundoff that interpolation can only guess at, so only their shapes with a measured fftbpw.h row are
+// offered (FP64 rows are stored as W >= H and cover the mirrored shape too).
+bool checkedAbove16(enum FFT_TYPES t, u32 w, u32 m, u32 h) {
+  if (t == FFT3161 || t == FFT61) { return m == 21 && w <= 1024 && h <= 1024; }
+  auto const spec = [&](u32 a, u32 b) { return (t ? to_string(t) + ':' : "") + numberK(a) + ':' + numberK(m) + ':' + numberK(b); };
+  return BPW.contains(spec(w, h)) || (t == FFT64 && h > w && BPW.contains(spec(h, w)));
+}
+
 } // namespace
 
 // Accepts:
@@ -115,9 +126,11 @@ vector<FFTShape> FFTShape::allShapes(u32 sizeFrom, u32 sizeTo, bool withFp32M31)
   for (enum FFT_TYPES const type : types) {
     for (u32 const width : {256, 512, 1024, 2048, 4096}) {
       for (u32 const height : {256, 512, 1024, 2048}) {
-        for (u32 const middle : {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}) {
+        for (u32 middle = 1; middle <= 33; ++middle) {
+          if (!validMiddle(middle)) continue;
           if (middle == 1 && (width != 256 || height != 256)) continue;  // MIDDLE=1 only for the 128K FFT; larger sizes are better with MIDDLE > 1
           if (type != FFT64 && type != FFT32 && (middle & (middle - 1)) && !(pfaMiddle(middle, type) && pfaType(type))) continue;  // Reject unsupported middles in NTTs and hybrid FFTs
+          if (middle > 16 && !checkedAbove16(type, width, middle, height)) continue;
           u32 const sz = width * height * middle * 2;
           if (sizeFrom <= sz && sz <= sizeTo) {
             configs.emplace_back(type, width, middle, height);
@@ -492,7 +505,11 @@ vector<FFTConfig> FFTConfig::untunedFits(const Args& args, u64 E) {
   // can't build the FP32 code, so the smallest fitting FFT of up to six types is returned in this order:  Task::execute moves on to the next when
   // a GPU can't be built for one.
   auto const rank = [](const FFTShape& s) { return s.fft_type == FFT64 ? 0 : s.fft_type == FFT3161 ? 1 : 2; };
+  // The middles above 16 are left out here.  Whether one is faster than the next larger power-of-two-times-small-radix FFT depends
+  // on the GPU (on a Radeon VII the MIDDLE=21 FP64 middle kernels run at a lower occupancy than MIDDLE=11's), so they are chosen
+  // only when -tune has timed them into tune.txt, or when asked for with -fft.
   vector<FFTShape> shapes = FFTShape::allShapes();
+  std::erase_if(shapes, [](const FFTShape& s) { return s.middle > 16; });
   std::ranges::stable_sort(shapes, [&](const FFTShape& a, const FFTShape& b) {
     if (a.size() != b.size()) { return a.size() < b.size(); }
     return rank(a) < rank(b);
@@ -583,6 +600,7 @@ vector<Pm1Fft> pm1Ffts(const Args& args, u64 E, bool stage2) {
   // their stage 2 speed on gfx1100 at p = 30M with the fused tail), then the FP64 types.  The speed order of the types changes with the
   // size and the GPU, so stage 2 times these candidates before it chooses (Stage2::run).
   vector<FFTShape> shapes = FFTShape::allShapes(0, u32(-1), true);
+  std::erase_if(shapes, [](const FFTShape& s) { return s.middle > 16; });   // As untunedFits: a middle above 16 only from a tune file or -fft
   std::ranges::stable_sort(shapes, [](const FFTShape& a, const FFTShape& b) { return a.size() < b.size(); });
   for (FFT_TYPES const type : {FFT61, FFT3231, FFT3261, FFT3161, FFT323161, FFT64, FFT6431}) {
     for (const FFTShape& shape : shapes) {
@@ -639,6 +657,7 @@ std::optional<Pm1Fft> nextFit(const Args& args, u64 E, const FFTConfig& cur) {
   std::optional<FFTConfig> best;
   for (const FFTShape& shape : FFTShape::allShapes()) {
     if (shape.fft_type != cur.shape.fft_type) { continue; }
+    if (shape.middle > 16 && shape.middle != cur.shape.middle) { continue; }   // A best guess does not move onto a middle above 16
     for (u32 const v : {101, 202}) {
       FFTConfig const fft{shape, v, CARRY_AUTO};
       if (fits(fft) && (!best || fft.size() < best->size() || (fft.size() == best->size() && fft.maxExp() > best->maxExp()))) { best = fft; }
