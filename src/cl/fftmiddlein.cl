@@ -117,7 +117,7 @@ KERNEL_CAP(IN_WG) fftMiddleIn(PA_MI(T2) out, CPA_MI(T2) in, u32 base, Trig trig)
 
 #if MIDDLE_IN_LDS_TRANSPOSE
   // Transpose the x and y values
-  local F lds[IN_WG / 2 * (MIDDLE <= 16 ? 2 * MIDDLE : MIDDLE)];
+  local F lds[IN_WG / 2 * (MIDDLE <= 16 ? 2 * MIDDLE : (MIDDLE + 1) / 2 * 2)];
   middleShuffle(lds, u, IN_WG, IN_SIZEX, false, 0);
   outF2 += me;  // Threads write sequentially to memory since x and y values are already transposed
 #else
@@ -182,7 +182,7 @@ KERNEL_CAP(IN_WG) fftMiddleInGF31(PA_MI(T2) out, CPA_MI(T2) in, u32 base, Trig t
 
 #if MIDDLE_IN_LDS_TRANSPOSE
   // Transpose the x and y values
-  local Z31 lds[IN_WG / 2 * (MIDDLE <= 16 ? 2 * MIDDLE : MIDDLE)];
+  local Z31 lds[IN_WG / 2 * (MIDDLE <= 16 ? 2 * MIDDLE : (MIDDLE + 1) / 2 * 2)];
   middleShuffle(lds, u, IN_WG, IN_SIZEX, false, 0);
   out31 += me;  // Threads write sequentially to memory since x and y values are already transposed
 #else
