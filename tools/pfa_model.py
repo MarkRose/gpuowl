@@ -1,4 +1,4 @@
-# Exact-layout model of the MIDDLE = R*M2 (R = 3, 7, 9, 11; M2 = 1, 2, 4) NTT done as a Good-Thomas (prime-factor) transform,
+# Exact-layout model of the MIDDLE = R*M2 (R = 3, 7, 9, 11, also 5, 13, 15 for M61; M2 = 1, 2, 4) NTT done as a Good-Thomas (prime-factor) transform,
 # see src/cl/base.cl.  Mirrors the kernels over GF(M61^2): buffer (x, line) layout with line g in [0, R*M2*SH) holding row g%R
 # and binary line g % (M2*SH), pair at (x,g) = CRT(g%R, x*M2*SH + g%(M2*SH)); width -> fftMiddleIn -> height, the tail
 # pairing with the real onePairSq formula and SWAP_XY outputs, and the inverse run as forward transforms on SWAP_XY'd data.

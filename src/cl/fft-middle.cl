@@ -812,6 +812,8 @@ void OVERLOAD pfaDftR(F2 *a) {
   fft9(a);
 #elif PFA == 11
   fft11(a);
+#elif PFA == 13
+  fft13(a);
 #elif PFA == 15
   fft15(a);
 #else
@@ -1222,6 +1224,8 @@ void OVERLOAD pfaDftR(GF61 *a) {
   fft9(a);
 #elif PFA == 11
   fft11(a);
+#elif PFA == 13
+  fft13(a);
 #elif PFA == 15
   fft15(a);
 #else
