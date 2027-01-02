@@ -8,6 +8,7 @@
 #include "Args.h"
 #include "fs.h"
 #include "Primes.h"
+#include "Cofactor.h"
 #include "FFTConfig.h"
 
 #include <algorithm>
@@ -50,6 +51,7 @@ bool isHex(const string& s) {
 
 // Examples:
 // PRP=FEEE9DCD59A0855711265C1165C4C693,1,2,124647911,-1,77,0
+// PRP=FEEE9DCD59A0855711265C1165C4C693,1,2,696343,-1,99,0,3,5,"11141489,36009913139329"
 // DoubleCheck=E0F583710728343C61643028FBDBA0FB,70198703,75,1
 // Cert=B2EE67DC0A514753E488794C9DD6F6BD,1,2,82997591,-1,162105
 // Pminus1=B2EE67DC0A514753E488794C9DD6F6BD,1,2,82997591,-1,1000000,30000000
@@ -137,7 +139,15 @@ std::optional<Task> parseBody(const std::string& line, const std::string& body) 
   }
 
   if (isPRP || isLL) {
-    vector<string> parts = split(topParts.back(), ',');
+    // A PRP line may end with the quoted list of known factors:  a PRP test of the cofactor
+    string fields = topParts.back();
+    string quoted;
+    if (size_t const quote = fields.find('"'); isPRP && quote != string::npos) {
+      quoted = fields.substr(quote);
+      fields.resize(quote);
+      if (!fields.empty() && fields.back() == ',') { fields.pop_back(); }
+    }
+    vector<string> parts = split(fields, ',');
     if (!parts.empty() && (parts.front() == "N/A" || parts.front().empty())) {
       parts.erase(parts.begin()); // skip empty AID
     }
@@ -174,6 +184,23 @@ std::optional<Task> parseBody(const std::string& line, const std::string& body) 
         task.pm1Fields = true;
         task.tfBits = tf;
         task.testsSaved = std::min(saved, 100.0);
+      }
+      if (!quoted.empty()) {
+        // PRP=k,b,n,c[,how_far_factored,tests_saved[,base,residue_type]],"factors":  base 3 and residue type 5 (Prime95's default)
+        string error;
+        size_t const close = quoted.find('"', 1);
+        if (!mersenne || close == string::npos || quoted.find_first_not_of(" \t\r", close + 1) != string::npos) {
+          error = "the known factors are not understood";
+        } else if (parts.size() >= 8 && (parts[6] != "3" || parts[7] != "5")) {
+          error = "a cofactor test is done with base 3 and residue type 5 only";
+        } else {
+          task.knownFactors = split(quoted.substr(1, close - 1), ',');
+          cofactor::product(exp, task.knownFactors, error);
+        }
+        if (!error.empty()) {
+          log("worktodo.txt line ignored, %s: \"%s\"\n", error.c_str(), rstripNewline(line).c_str());
+          return {};
+        }
       }
       return task;
     }
@@ -345,13 +372,22 @@ std::optional<Task> Worktodo::getTask(Args &args, i32 instance) {
       u64 const exp = args.llExp;
       args.llExp = 0;
       return Task{.kind=Task::LL, .exponent=exp};
+    } if (args.cofactorExp) {
+      u64 const exp = args.cofactorExp;
+      args.cofactorExp = 0;
+      auto const [p, q] = cofactor::splitExponent(exp);
+      if (!p) {
+        log("-cofactor %" PRIu64 ": the exponent must be the product of two different primes\n", exp);
+        throw "-cofactor exponent";
+      }
+      return Task{.kind=Task::PRP, .exponent=exp, .cofactorP=p, .cofactorQ=q};
     } if (!args.verifyPath.empty()) {
       auto path = args.verifyPath;
       args.verifyPath.clear();
       return Task{.kind=Task::VERIFY, .verifyPath=path};
     }
   }
-  // -prp, -ll, -verify:  those tasks only (above), then exit;  worktodo.txt is not read (and there is one worker, Args::setDefaults)
+  // -prp, -ll, -cofactor, -verify:  those tasks only (above), then exit;  worktodo.txt is not read (and there is one worker, Args::setDefaults)
   if (args.singleRun) { return {}; }
   return getWork(args, instance);
 }

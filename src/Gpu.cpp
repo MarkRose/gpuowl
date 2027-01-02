@@ -18,6 +18,8 @@
 #include "Sha3Hash.h"
 #include "Pm1.h"
 #include "Gcd.h"
+#include "Cofactor.h"
+#include "CycleFile.h"
 
 #include <algorithm>
 #include <limits>
@@ -3694,7 +3696,71 @@ u64 nextPrpFault(u64 k) {
 }
 #endif
 
-PRPResult Gpu::isPrimePRP([[maybe_unused]] const Task& task, const Pm1Report& pm1Report) {
+// -cofactor:  the residues at p, q and p + q, kept next to the savefiles for the end of the test.  One saved past a bad check is
+// written again:  the test goes back to a savefile from before it.
+fs::path Gpu::cofactorPath(u64 k) { return getSaver()->dir() / ("cofactor-" + to_string(k)); }
+
+void Gpu::saveCofactorResidue(u64 k) {
+  Words const words = readData();
+  CycleFile f{cofactorPath(k)};
+  f->writeChecked(words);
+}
+
+// Whether the cofactor N = (2^E - 1) / F of the task is a base-3 PRP, from r = 3^(2^E).  The few multiplications here are outside the
+// Gerbicz check, so they are checked on their own.
+bool Gpu::isCofactorPRP(const Task& task, const Words& r) {
+  constexpr int TRIES = 3;
+  auto const read = [&] {
+    Words w = readData();
+    if (w.empty()) { w.resize(nWords(E)); }
+    return w;
+  };
+
+  if (!task.knownFactors.empty()) {
+    string error;
+    std::optional<Words> const F = cofactor::product(E, task.knownFactors, error);
+    if (!F) { throw error; }
+    Words e = *F;       // F + 1:  F is odd, so this can carry
+    for (u32& w : e) { if (++w) { break; } }
+    if (!e.back()) { e.push_back(1); }
+    u64 const nBits = 32 * e.size() - std::countl_zero(e.back());
+    for (int i = 0; i < TRIES; ++i) {
+      writeIn(bufData, makeWords(E, 3));
+      for (u64 b = nBits - 1; b-- > 0;) { modMul(bufData, bufData, ((e[b / 32] >> (b % 32)) & 1) != 0); }
+      Words const pow = read();
+      if (cofactor::isPow3Mod(pow, *F)) { return cofactor::isPRP(r, pow, *F, E); }
+      log("Cofactor test: 3^(F+1) is wrong mod F, %s\n", i + 1 < TRIES ? "retrying" : "will stop");
+    }
+    throw "cofactor test errors";
+  }
+
+  // F = (2^p - 1)(2^q - 1), F + 1 = 2^(p+q) - 2^p - 2^q + 2:  N is a PRP if r 3^(2^p) 3^(2^q) = 9 3^(2^(p+q)) mod N
+  u64 const p = task.cofactorP;
+  u64 const q = task.cofactorQ;
+  auto const load = [&](u64 k) { return File::openReadThrow(cofactorPath(k)).readChecked<u32>(nWords(E)); };
+  Words const rp = load(p);
+  Words const rq = load(q);
+  Words const right = cofactor::mulWords(load(p + q), {9}, E);
+  auto const product = [&](const Words& a, const Words& b, const Words& c) {
+    writeIn(bufData, a);
+    writeIn(bufAux, b);
+    modMul(bufData, bufAux);
+    writeIn(bufAux, c);
+    modMul(bufData, bufAux);
+    return read();
+  };
+  for (int i = 0; i < TRIES; ++i) {
+    Words const left = product(r, rp, rq);
+    if (cofactor::isSame(left, product(rq, rp, r), E)) {
+      Words const d = cofactor::sub(left, right, E);
+      return cofactor::isZero(cofactor::mulMersenne(cofactor::mulMersenne(d, p, E), q, E), E);
+    }
+    log("Cofactor test: the product differs in another order, %s\n", i + 1 < TRIES ? "retrying" : "will stop");
+  }
+  throw "cofactor test errors";
+}
+
+PRPResult Gpu::isPrimePRP(const Task& task, const Pm1Report& pm1Report) {
   assert(E == task.exponent);
   prefetchPRPKernels();
   auto pm1FactorResult = [] { PRPResult r{}; r.pm1Factor = true; return r; };
@@ -3792,7 +3858,13 @@ PRPResult Gpu::isPrimePRP([[maybe_unused]] const Task& task, const Pm1Report& pm
 
   assert(checkStep % blockSize == 0);
 
-  u32 const power = getProofPower(k);
+  // A composite exponent is not for PrimeNet:  no proof
+  u32 const power = task.cofactorP ? 0 : getProofPower(k);
+
+  // The iterations whose residues -cofactor needs at the end
+  vector<u64> cofactorKs;
+  if (task.cofactorP) { cofactorKs = {task.cofactorP, task.cofactorQ, task.cofactorP + task.cofactorQ}; }
+  Words cofactorR;      // the residue at kEnd
 
   // power == 0 means "proof generation disabled" (no complete set of residues can be built from here on).  ProofSet does
   // not accept 0, so only construct one when there is a proof to make.
@@ -3852,6 +3924,7 @@ PRPResult Gpu::isPrimePRP([[maybe_unused]] const Task& task, const Pm1Report& pm
     u64 boundary = std::min({roundUp(k + 1, blockSize), eventK, kEnd});     // eventK: the proof residue, and the P-1 steps (Pm1Prp)
     if (extraCheckK > k) { boundary = std::min(boundary, extraCheckK); }
     if (args.iters) { boundary = std::min(boundary, itersK + args.iters); }
+    for (u64 const c : cofactorKs) { if (c > k) { boundary = std::min(boundary, c); } }
 #ifdef PRPLL_PRP_FAULTS
     boundary = std::min(boundary, nextPrpFault(k));
 #endif
@@ -3883,7 +3956,9 @@ PRPResult Gpu::isPrimePRP([[maybe_unused]] const Task& task, const Pm1Report& pm
 #else
     constexpr bool fault = false;
 #endif
-    enum LEAD_TYPE const leadOut = doCheck || doLog || (k == eventK && eventWords) || k == kEnd || useLongCarry || fault ? LEAD_NONE : LEAD_WIDTH;
+    bool const atCofactorK = std::ranges::find(cofactorKs, k) != cofactorKs.end();
+    enum LEAD_TYPE const leadOut = doCheck || doLog || (k == eventK && eventWords) || k == kEnd || atCofactorK || useLongCarry || fault
+                                   ? LEAD_NONE : LEAD_WIDTH;
 
     if (doStop) { log("Stopping, please wait..\n"); }
 
@@ -3925,8 +4000,11 @@ PRPResult Gpu::isPrimePRP([[maybe_unused]] const Task& task, const Pm1Report& pm
       }
     }
 
+    if (atCofactorK) { saveCofactorResidue(k); }
+
     if (k == kEnd) {
       Words words = readData();
+      if (task.isCofactor()) { cofactorR = words; }
       isPrime = equals9(words);
       doDiv9(E, words);
       finalRes64 = residue(words);
@@ -4024,6 +4102,7 @@ PRPResult Gpu::isPrimePRP([[maybe_unused]] const Task& task, const Pm1Report& pm
           // The test is complete; nothing after this point may lose the result.  Make sure the final proof residue,
           // written by the background thread at k == E, is on disk before computeProof reads it back, and if the proof
           // cannot be generated report the result without one rather than throw it away.
+          bool const cofactorPRP = task.isCofactor() && isCofactorPRP(task, cofactorR);
           fs::path proofFile;
           if (proofSet) {
             background->waitEmpty();
@@ -4037,7 +4116,8 @@ PRPResult Gpu::isPrimePRP([[maybe_unused]] const Task& task, const Pm1Report& pm
             // A verification that threw (Gerbicz check errors) left its savefiles; nothing resumes them once the result is reported
             Saver<ProofVerifyState>::clear(E);
           }
-          return {.isPrime=isPrime, .res64=finalRes64, .nErrors=nErrors, .proofPath=proofFile.string(), .res2048=toHex(res2048)};
+          return {.isPrime=isPrime, .res64=finalRes64, .nErrors=nErrors, .proofPath=proofFile.string(), .res2048=toHex(res2048),
+                  .isCofactorPRP=cofactorPRP};
         }
 
         // A retry FFT past the failing iteration:  its savefile (queued above) on disk, then back to the original FFT

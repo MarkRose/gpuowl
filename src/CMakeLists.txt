@@ -3,6 +3,7 @@ add_executable(prpll
   Trig.cpp
   Primes.cpp
   Pm1.cpp
+  Cofactor.cpp
   Pm1Bounds.cpp
   Pm1Prp.cpp
   Gcd.cpp

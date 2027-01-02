@@ -42,6 +42,7 @@ struct PRPResult {
   fs::path proofPath;
   std::string res2048;
   bool pm1Factor{};     // the P-1 inside the PRP test found a factor (its result line is written):  the PRP test stopped
+  bool isCofactorPRP{};  // of a task with known factors, or -cofactor
 };
 
 // isPrimePRP's repeatable error:  the same wrong residue twice, at the check of iteration k.  Task::execute retries on a more
@@ -468,6 +469,11 @@ public:
 
 private:
   u32 getProofPower(u64 k);
+
+  // A PRP test of a cofactor (see Cofactor.h)
+  fs::path cofactorPath(u64 k);
+  void saveCofactorResidue(u64 k);
+  bool isCofactorPRP(const Task& task, const Words& r);
   void doBigLog(u64 k, u64 res, bool checkOK, float secsPerIt, u64 nIters, u32 nErrors);
   enum WHICH_KERNEL {CARRYFUSED=0, MIDIN=1, MIDIN31=2, MIDIN61=3, TAIL=4, TAIL31=5, TAIL61=6, MIDOUT=7, MIDOUT31=8, MIDOUT61=9};
   [[nodiscard]] string regKey(enum WHICH_KERNEL which_kernel) const;

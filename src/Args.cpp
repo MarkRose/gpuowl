@@ -434,6 +434,10 @@ for one run are command line only:  -h, -info, -version, -dir, -prp, -ll,
                      handles itself.  short is the default.
 -prp <exponent>    : run a single PRP test and exit, ignoring worktodo.txt
 -ll <exponent>     : run a single LL test and exit, ignoring worktodo.txt
+-cofactor <E>      : for E = p q with p and q prime, test whether
+                     (2^E - 1) / ((2^p - 1)(2^q - 1)) is a base-3 PRP and exit,
+                     ignoring worktodo.txt.  The verdict is in the log only.  Not
+                     for GIMPS cofactor work (PRP= lines with known factors).
 -verify <file>     : verify the PRP proof contained in <file> and exit,
                      ignoring worktodo.txt
 -smallest          : work on smallest exponent in worktodo.txt rather than the
@@ -820,7 +824,7 @@ Device selection : use one of -uid <UID>, -pci <BDF>, -device <N>,
 static bool isCommandLineOnly(const string& key) {
   static const std::set<string> keys{
     "-h", "--help", "-version", "-info", "-dir",
-    "-prp", "-PRP", "-ll", "-LL", "-verify", "-iters", "-fft",
+    "-prp", "-PRP", "-ll", "-LL", "-cofactor", "-verify", "-iters", "-fft",
     "-time", "-roe", "-tune", "-ztune", "-carryTune", "-setup",
   };
   return keys.contains(key);
@@ -1018,6 +1022,7 @@ void Args::parse(const string& line) {
     else if (key == "-iters") { iters = stoi(s); assert(iters > 0); }   // any positive count; release never enforced the old multiple-of-10000 rule
     else if (key == "-prp" || key == "-PRP") { prpExp = stoll(s); singleRun = true; }
     else if (key == "-ll" || key == "-LL") { llExp = stoll(s); singleRun = true; }
+    else if (key == "-cofactor") { cofactorExp = stoll(s); singleRun = true; }
     else if (key == "-smallest") { smallest = true; }
     else if (key == "-fft") {
       // Old gpuowl also accepted a "+N"/"-N" relative offset ("nudge the auto-selected FFT by N steps"),
@@ -1119,7 +1124,7 @@ void Args::parse(const string& line) {
 }
 
 void Args::setDefaults() {
-  // -prp, -ll, -verify run their tasks on worker 0 and exit (Worktodo::getTask):  one worker, whatever -workers says
+  // -prp, -ll, -cofactor, -verify run their tasks on worker 0 and exit (Worktodo::getTask):  one worker, whatever -workers says
   if (singleRun) { workers = 1; }
 
   uid = getUidFromPos(device);

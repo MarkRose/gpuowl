@@ -44,6 +44,9 @@ See `prpll -h` for the command line options.
 P-1 factoring (`Pminus1=` and `Pfactor=` worktodo lines, stage 1 and stage 2 on the GPU, the hand-off to mprime) is described in
 [docs/pm1.md](docs/pm1.md).
 
+PRP tests of Mersenne cofactors (`PRP=` lines with known factors, and `-cofactor`) are described in
+[docs/prp-cofactor.md](docs/prp-cofactor.md).
+
 
 ## License
 

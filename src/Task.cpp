@@ -21,6 +21,7 @@
 #include "timeutil.h"
 
 #include <cmath>
+#include <numeric>
 #include <cassert>
 #include <cstdio>
 #include <optional>
@@ -179,11 +180,17 @@ void writeResult(u32 instance, u64 E, const char *workType, const string &status
 void Task::writeResultPRP(FFTConfig fft, const Args &args, u32 instance, bool isPrime, u64 res64, const string& res2048, u32 nErrors, const fs::path& proofPath) const {
   vector<string> fields{json("res64", hex(res64)),
                         json("res2048", res2048),
-                        json("residue-type", 1),
+                        json("residue-type", knownFactors.empty() ? 1 : 5),     // 3^(2^E - 2) mod 2^E - 1 either way
                         json("errors", vector<string>{json("gerbicz", nErrors)}),
                         json("fft-type", ffttype(fft)),
                         json("fft-length", fft.size())
   };
+
+  if (!knownFactors.empty()) {
+    string list;
+    for (const string& f : knownFactors) { list += (list.empty() ? "" : ",") + json(f); }
+    fields.push_back(json("known-factors") + ":[" + list + ']');
+  }
 
   // "proof":{"version":1, "power":6, "hashsize":64, "md5":"0123456789ABCDEF"}, 
   if (!proofPath.empty()) {
@@ -316,6 +323,7 @@ void prpPm1Bounds(Task& task, GpuCommon shared, const Gpu& gpu) {
   u64 const E = task.exponent;
   task.B1 = task.B2 = 0;
   if (args.value("PRPPM1", 1) == 0) { return; }
+  if (task.isCofactor()) { return; }      // it would find the known factors
   if (u64 const b1 = useValue(args, "PRPPM1_B1")) {
     u64 const b2 = useValue(args, "PRPPM1_B2");
     if (b1 < 2 || (b2 && b2 <= b1) || b2 >= pm1::MAX_B2) {
@@ -553,7 +561,7 @@ void Task::execute(GpuCommon shared, u32 instance) {
   // timing.  Instead, we output a warning and test a smaller prime exponent.
   {
     Primes const primes;
-    if (!primes.isPrime(exponent)) {
+    if (!cofactorP && !primes.isPrime(exponent)) {
       u64 const new_exponent = primes.prevPrime(exponent);
       log("Warning: Exponent %" PRIu64 " is not prime.  Using exponent %" PRIu64 " instead.\n", exponent, new_exponent);
       exponent = new_exponent;
@@ -648,6 +656,12 @@ void Task::execute(GpuCommon shared, u32 instance) {
 }
 
 void Task::executeWith(GpuCommon shared, u32 instance, FFTConfig fft, const vector<KeyVal>& fftUses, u64 backAfterK, u32 nErrorsBefore) {
+  // See the comment on 140000001 in execute
+  if (u64 const g = std::gcd(exponent, u64(fft.size())); g > 1) {
+    log("Warning: the exponent and the FFT size %u have the common factor %" PRIu64 ": expect larger roundoff errors%s\n", fft.size(), g,
+        exponent % 2 ? "; -fft can select another size" : "");
+  }
+
   auto gpu = Gpu::make(exponent, shared, fft, {}, true, fftUses);
   gpu->backAfterK = backAfterK;
   gpu->nErrorsBefore = nErrorsBefore;
@@ -670,7 +684,7 @@ void Task::executeWith(GpuCommon shared, u32 instance, FFTConfig fft, const vect
         writeResultPM1(fft, *shared.args, instance, b1, b2, factors, nErr, 0, nStage2Err, true);
       };
       prpPm1Bounds(*this, shared, *gpu);
-      auto [tmpIsPrime, res64, nErrors, proofPath, res2048, pm1Factor] = gpu->isPrimePRP(*this, pm1Report);
+      auto [tmpIsPrime, res64, nErrors, proofPath, res2048, pm1Factor, cofactorPRP] = gpu->isPrimePRP(*this, pm1Report);
       if (pm1Factor) {
         log("%" PRIu64 " has a factor: the PRP test is not needed\n", exponent);
         Worktodo::deleteTask(*this, instance);
@@ -678,7 +692,18 @@ void Task::executeWith(GpuCommon shared, u32 instance, FFTConfig fft, const vect
         return;
       }
       isPrime = tmpIsPrime;
-      writeResultPRP(fft, *shared.args, instance, isPrime, res64, res2048, nErrors, proofPath);
+      if (isCofactor()) {
+        isPrime = cofactorPRP;
+        string F;
+        if (cofactorP) {
+          F = "((2^" + to_string(cofactorP) + "-1)(2^" + to_string(cofactorQ) + "-1))";
+        } else {
+          for (const string& f : knownFactors) { F += (F.empty() ? "" : "/") + f; }
+        }
+        log("The cofactor (2^%" PRIu64 "-1)/%s is %s\n", exponent, F.c_str(), isPrime ? "a base-3 PROBABLE PRIME!" : "composite");
+      }
+      // -cofactor:  no result line, it is not GIMPS work
+      if (!cofactorP) { writeResultPRP(fft, *shared.args, instance, isPrime, res64, res2048, nErrors, proofPath); }
     } else { // LL
       // The Jacobi check, on by default:  its GCD kernels are built only when it runs
       unique_ptr<Gcd> gcd;
@@ -711,7 +736,7 @@ void Task::executeWith(GpuCommon shared, u32 instance, FFTConfig fft, const vect
     Worktodo::deleteTask(*this, instance);
 
     if (isPrime) {
-      log("%" PRIu64 " is PRIME!\n", exponent);
+      if (!isCofactor()) { log("%" PRIu64 " is PRIME!\n", exponent); }
     } else if (shared.args->clean) {
       gpu->clear(kind == PRP);
     }
